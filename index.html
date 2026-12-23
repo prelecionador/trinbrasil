@@ -233,6 +233,19 @@
       .hero-text-slide .hero-visual{max-width:280px;aspect-ratio:1.5/1;margin:4px auto 0}
     }
 
+    #language{flex:none;display:flex;align-items:center;background:var(--paper)}
+    #language[hidden]{display:none}
+    #language button{border:0;background:none;cursor:pointer;padding:9px 5px;position:relative}
+    #language svg{display:block;width:22px;height:15px;border-radius:2px;box-shadow:0 0 0 1px #0001}
+    #language button[aria-pressed="true"]::after{content:"";position:absolute;bottom:3px;left:5px;right:5px;height:2px;background:var(--ink)}
+    #language button:hover svg{outline:1px solid var(--secondary)}
+    #translationStatus:not(:empty){display:block;text-align:center;font-size:12px;padding:6px}
+    @media(max-width:960px){
+      .header-inner:has(#language:not([hidden])){flex-wrap:wrap;gap:4px;padding-top:9px}
+      .site-nav:has(#language:not([hidden])){width:100%;gap:12px;overflow-x:auto;justify-content:space-between}
+      .site-nav:has(#language:not([hidden])) a{padding:10px 0 12px}
+      #language{position:sticky;right:0;font-size:11px;padding-left:6px}
+    }
   </style>
 </head>
 <body>
@@ -252,6 +265,7 @@
       </nav>
     </div>
   </header>
+  <span id="translationStatus" role="status"></span>
   <div class="edition"><div class="shell"><strong>TRID / Edição digital</strong><span>Informação, tecnologia e conhecimento</span></div></div>
   <main id="conteudo" tabindex="-1" aria-live="polite"></main>
   <footer class="site-footer">
@@ -365,9 +379,9 @@
         s.querySelectorAll('a,button').forEach(a=>a.tabIndex=active?0:-1);});
       dots.forEach((d,i)=>{d.classList.toggle('is-active',i===index);d.setAttribute('aria-pressed',String(i===index));});
       root.classList.toggle('is-full',data[index].layout==='full');
-      if(headline)headline.textContent=data[index].title;
-      if(caption)caption.textContent=data[index].subtitle;
-      if(cta){cta.textContent=data[index].button+' \u2197\uFE0E';cta.href=data[index].href;
+      if(headline)headline.textContent=localText(data[index].title);
+      if(caption)caption.textContent=localText(data[index].subtitle);
+      if(cta){cta.textContent=localText(data[index].button)+' \u2197\uFE0E';cta.href=data[index].href;
         if(/^https?:\/\//.test(data[index].href)){cta.target='_blank';cta.rel='noopener noreferrer'}else{cta.removeAttribute('target');cta.removeAttribute('rel');}}
     };
     const stop=()=>{if(timer!==null){clearTimeout(timer);timer=null;}};
@@ -376,7 +390,7 @@
     root.addEventListener('mouseenter',stop);root.addEventListener('mouseleave',play);
     root.addEventListener('focusin',stop);root.addEventListener('focusout',()=>{if(!root.contains(document.activeElement))play();});
     const visibility=()=>document.hidden?stop():play();document.addEventListener('visibilitychange',visibility);
-    update(0);play();heroCarouselCleanup=()=>{stop();document.removeEventListener('visibilitychange',visibility);};
+    refreshCaption=()=>update(index);update(0);play();heroCarouselCleanup=()=>{stop();document.removeEventListener('visibilitychange',visibility);};
   }
 
   function renderHome(page){
@@ -398,6 +412,100 @@
     if(menu.id==='recursos')return `<div class="shell page inner-page"><div class="inner-lede"><span class="micro-heading">Apoie o projeto</span><h1>${escapeHTML(menu.title)}</h1><p>${escapeHTML(menu.subtitle)}</p></div>${cover}<div class="pix-support"><div class="pix-copy">${para(menu.text)}<ul class="pix-points"><li>Escaneie o QR Code com a câmera do app do banco.</li><li>Confira os dados da transferência antes de concluir.</li><li>Contribua com o valor que desejar.</li></ul><a class="pix-action" href="#/inicio">Voltar ao início <span aria-hidden="true">&#x2197;&#xFE0E;</span></a></div><div class="qr-card">${img('pixqr','QR Code Pix para apoiar o projeto TRID')}<strong>APOIE VIA PIX</strong><span>Use o QR Code para fazer a contribuição de forma rápida e direta.</span></div></div></div>`;
     return `<div class="shell page inner-page"><div class="inner-lede"><span class="micro-heading">${escapeHTML(menu.name)}</span><h1>${escapeHTML(menu.title)}</h1><p>${escapeHTML(menu.subtitle)}</p></div>${cover}<div class="prose">${para(menu.text)}</div><a class="back-btn" href="#/inicio">← Voltar ao início</a></div>`;
   }
+  const originals=new WeakMap(), translations={en:new Map(),es:new Map()};
+  let preference='pt', currentLanguage='pt', refreshCaption=null, pending;
+  function markLanguage(group,lang){
+    group.querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',String(button.value===lang)));
+  }
+  function setLanguage(lang){
+    preference=lang;
+    applyLanguage(getRoute()[0]);
+  }
+  function localText(text){
+    return translations[currentLanguage]?.get(text.trim())??text;
+  }
+  async function translateBatch(lines,lang,signal){
+    const query=new URLSearchParams({client:'gtx',sl:'pt',tl:lang,dt:'t',q:lines.join('\n')});
+    const response=await fetch('https://translate.googleapis.com/translate_a/single?'+query,
+      {signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+    if(!response.ok)throw Error();
+    const data=await response.json();
+    const result=data[0].map(row=>row[0]).join('').trim();
+    if(!result)throw Error();
+    if(lines.length===1)return [result];
+    const parts=result.split(/\r?\n/).map(x=>x.trim());
+    if(parts.length===lines.length&&parts.every(Boolean))return parts;
+    const mid=Math.ceil(lines.length/2);
+    return [...await translateBatch(lines.slice(0,mid),lang,signal),
+            ...await translateBatch(lines.slice(mid),lang,signal)];
+  }
+  async function fillTranslations(texts,lang,signal){
+    const cache=translations[lang], chunks=new Map();
+    for(const text of texts){
+      if(!cache.has(text))chunks.set(text,text.match(/[^]{1,950}(?:\s+|$)|[^]{1,950}/gu).map(x=>x.trim()).filter(Boolean));
+    }
+    let group=[],size=0;
+    async function flush(){
+      if(!group.length)return;
+      const output=await translateBatch(group,lang,signal);
+      group.forEach((part,i)=>cache.set(part,output[i]));
+      group=[];size=0;
+    }
+    for(const part of new Set([...chunks.values()].flat())){
+      if(cache.has(part))continue;
+      if(size+part.length>1050)await flush();
+      group.push(part);size+=part.length+1;
+    }
+    await flush();
+    for(const [text,parts] of chunks)cache.set(text,parts.map(x=>cache.get(x)).join(' '));
+  }
+  async function applyLanguage(route){
+    pending?.abort();
+    pending=new AbortController();
+    const signal=pending.signal;
+    const select=document.getElementById('language'),status=document.getElementById('translationStatus');
+    select.hidden=route!=='inicio'&&route!=='materia';
+    const lang=select.hidden?'pt':preference;
+    markLanguage(select,lang);
+    const nodes=[],texts=new Set();
+    for(const root of document.querySelectorAll('.site-nav a,.edition,main,.site-footer')){
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+      while(walker.nextNode()){
+        const node=walker.currentNode;
+        if(node.parentElement.closest('#heroHeadline,#heroSubtitle,#heroCaptionLink,svg,video'))continue;
+        if(!originals.has(node))originals.set(node,node.data);
+        const text=originals.get(node).trim();
+        if(!/\p{L}/u.test(text)||text==='TRID')continue;
+        nodes.push(node);texts.add(text);
+      }
+    }
+    if(refreshCaption)for(const slide of getHeroSlides()){
+      for(const value of [slide.title,slide.subtitle,slide.button])if(value.trim())texts.add(value.trim());
+    }
+    function show(code){
+      currentLanguage=code;
+      document.documentElement.lang=code==='pt'?'pt-BR':code;
+      for(const node of nodes){
+        const source=originals.get(node);
+        const value=source.replace(/\S[\s\S]*\S|\S/u,match=>localText(match));
+        if(node.data!==value)node.data=value;
+      }
+      refreshCaption?.();
+    }
+    if(lang==='pt'){show('pt');status.textContent='';return;}
+    status.textContent=lang==='en'?'Translating…':'Traduciendo…';
+    try{
+      await fillTranslations(texts,lang,signal);
+      if(signal.aborted)return;
+      show(lang);
+      status.textContent='';
+    }catch{
+      if(signal.aborted)return;
+      show('pt');
+      preference='pt';markLanguage(select,'pt');
+      status.textContent='Tradução indisponível. Tente novamente.';
+    }
+  }
   function renderMateria(id){
     const p=ACTIVE_POSTS.find(x=>x.id===id);if(!p)return renderNotFound();
     const hero=p.type==='video' ? `<video src="${escapeHTML(p.image)}" controls playsinline preload="metadata" class="detail-photo"></video>` : img(p.image,p.title,'detail-photo');
@@ -408,6 +516,7 @@
   function renderNotFound(){return `<div class="shell page inner-page"><div class="inner-lede"><h1>Conteúdo não encontrado.</h1><p>Este endereço não corresponde a uma publicação cadastrada.</p></div><a class="back-btn" href="#/inicio">← Ir ao início</a></div>`;}
   function getRoute(){return (location.hash||'#/inicio').replace(/^#\/?/,'').split('/').filter(Boolean)}
   function render(){
+    refreshCaption=null;
     if(heroCarouselCleanup){heroCarouselCleanup();heroCarouselCleanup=null;}
     let [route,second,third]=getRoute();
     const page=second==='pagina'?Math.max(1,Math.min(99,Number(third)||1)):1;
@@ -429,12 +538,24 @@
     const pageMenu=route==='pagina'?menuById(second):inMenus;
     document.title=route==='inicio'?'TRID | Início':pageMenu?`TRID | ${pageMenu.name}`:route==='materia'?'TRID | Matéria':'TRID | Leitura';
     if(route==='inicio'&&page===1)setupHeroCarousel();
+    applyLanguage(route);
     if(second==='pagina')requestAnimationFrame(()=>document.getElementById('ultimas')?.scrollIntoView({behavior:'smooth',block:'start'}));
     else window.scrollTo({top:0,behavior:'instant'});
   }
   function renderNav(){
     const nav=document.querySelector('.site-nav');
-    nav.innerHTML=`<a href="#/inicio" data-nav="inicio">Início</a>`+regularMenus().map(m=>`<a href="#/${['sobre','cursos','recursos','artigos'].includes(m.id)?m.id:'pagina/'+m.id}" data-nav="${escapeHTML(m.id)}">${escapeHTML(m.name)}</a>`).join('');
+    nav.innerHTML=`<a href="#/inicio" data-nav="inicio">Início</a>`+regularMenus().map(m=>`<a href="#/${['sobre','cursos','recursos','artigos'].includes(m.id)?m.id:'pagina/'+m.id}" data-nav="${escapeHTML(m.id)}">${escapeHTML(m.name)}</a>`).join('')+
+      `<div id="language" role="group" aria-label="Idioma / Language">
+        <button type="button" value="pt" title="Português" aria-label="Português" lang="pt-BR" onclick="setLanguage(this.value)">
+          <svg viewBox="0 0 44 30" aria-hidden="true"><path fill="#009739" d="M0 0h44v30H0z"/><path fill="#ffdf00" d="M3 15 22 3 41 15 22 27Z"/><circle cx="22" cy="15" r="7.7" fill="#002776"/><path d="M14.6 12.8Q22 12 28.6 18.6" stroke="white" stroke-width="1.3" fill="none"/><path d="M18 16h1m2 2h1m2 1h1m-2-7h1" stroke="white"/></svg>
+        </button>
+        <button type="button" value="en" title="English" aria-label="English" lang="en" onclick="setLanguage(this.value)">
+          <svg viewBox="0 0 57.2 39" aria-hidden="true"><path fill="white" d="M0 0h57.2v39H0z"/><path stroke="#b31942" stroke-width="3" d="M0 1.5h58M0 7.5h58M0 13.5h58M0 19.5h58M0 25.5h58M0 31.5h58M0 37.5h58"/><path fill="#0a3161" d="M0 0h24v21H0z"/><g fill="white"><circle cx="3.0" cy="1.3" r=".85"/><circle cx="6.6" cy="1.3" r=".85"/><circle cx="10.2" cy="1.3" r=".85"/><circle cx="13.8" cy="1.3" r=".85"/><circle cx="17.4" cy="1.3" r=".85"/><circle cx="21.0" cy="1.3" r=".85"/><circle cx="4.8" cy="3.6" r=".85"/><circle cx="8.4" cy="3.6" r=".85"/><circle cx="12.0" cy="3.6" r=".85"/><circle cx="15.6" cy="3.6" r=".85"/><circle cx="19.2" cy="3.6" r=".85"/><circle cx="3.0" cy="5.9" r=".85"/><circle cx="6.6" cy="5.9" r=".85"/><circle cx="10.2" cy="5.9" r=".85"/><circle cx="13.8" cy="5.9" r=".85"/><circle cx="17.4" cy="5.9" r=".85"/><circle cx="21.0" cy="5.9" r=".85"/><circle cx="4.8" cy="8.2" r=".85"/><circle cx="8.4" cy="8.2" r=".85"/><circle cx="12.0" cy="8.2" r=".85"/><circle cx="15.6" cy="8.2" r=".85"/><circle cx="19.2" cy="8.2" r=".85"/><circle cx="3.0" cy="10.5" r=".85"/><circle cx="6.6" cy="10.5" r=".85"/><circle cx="10.2" cy="10.5" r=".85"/><circle cx="13.8" cy="10.5" r=".85"/><circle cx="17.4" cy="10.5" r=".85"/><circle cx="21.0" cy="10.5" r=".85"/><circle cx="4.8" cy="12.8" r=".85"/><circle cx="8.4" cy="12.8" r=".85"/><circle cx="12.0" cy="12.8" r=".85"/><circle cx="15.6" cy="12.8" r=".85"/><circle cx="19.2" cy="12.8" r=".85"/><circle cx="3.0" cy="15.1" r=".85"/><circle cx="6.6" cy="15.1" r=".85"/><circle cx="10.2" cy="15.1" r=".85"/><circle cx="13.8" cy="15.1" r=".85"/><circle cx="17.4" cy="15.1" r=".85"/><circle cx="21.0" cy="15.1" r=".85"/><circle cx="4.8" cy="17.4" r=".85"/><circle cx="8.4" cy="17.4" r=".85"/><circle cx="12.0" cy="17.4" r=".85"/><circle cx="15.6" cy="17.4" r=".85"/><circle cx="19.2" cy="17.4" r=".85"/><circle cx="3.0" cy="19.7" r=".85"/><circle cx="6.6" cy="19.7" r=".85"/><circle cx="10.2" cy="19.7" r=".85"/><circle cx="13.8" cy="19.7" r=".85"/><circle cx="17.4" cy="19.7" r=".85"/><circle cx="21.0" cy="19.7" r=".85"/></g></svg>
+        </button>
+        <button type="button" value="es" title="Español" aria-label="Español" lang="es" onclick="setLanguage(this.value)">
+          <svg viewBox="0 0 44 30" aria-hidden="true"><path fill="#aa151b" d="M0 0h44v30H0z"/><path fill="#f1bf00" d="M0 7.5h44v15H0z"/><path fill="#aa151b" d="M10 14h6v4q-3 4-6 0zM10 11l2 1 1-2 1 2 2-1-1 2h-4z"/><path stroke="white" d="M8 14v6m10-6v6m-5-6v5m-3-3h6"/></svg>
+        </button>
+      </div>`;
   }
   const DEFAULT_ACCENT='#F8FF47';
   function applyTheme(value){
