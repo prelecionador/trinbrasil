@@ -602,7 +602,7 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
       <div><label for="carouselNewButton">Texto do botão</label><input id="carouselNewButton" maxlength="100" value="Conheça como apoiar" required></div>
       <div><label for="carouselNewLayout">Modelo do carrossel</label><select id="carouselNewLayout"><option value="full">Imagem inteira (como o banner original)</option><option value="text">Texto + imagem lateral</option></select></div>
       <div><label for="carouselNewBackground">Cor de fundo (apenas para modelo Texto)</label><input id="carouselNewBackground" type="color" value="#1b1c23"></div>
-      <div><label for="carouselNewImage">Imagem (JPG, PNG, WEBP)</label><input id="carouselNewImage" type="file" accept="image/jpeg,image/png,image/webp" required></div>
+      <div><label for="carouselNewImage">Imagem (JPG, PNG, WEBP, GIF)</label><input id="carouselNewImage" type="file" accept="image/jpeg,image/png,image/webp,image/gif" required></div>
       <div><label>Tempo do slide</label><div class="carousel-time-control" data-carousel-time><button type="button" data-step="-1000" aria-label="Diminuir o tempo">−</button><output>6,5 s</output><button type="button" data-step="1000" aria-label="Aumentar o tempo">+</button><input id="carouselNewTime" type="hidden" value="6500"></div></div>
       <div class="page-panel-actions"><button type="submit" class="page-add-button" id="carouselAddButton">+ Adicionar slide</button></div>
       <p id="carouselAddStatus" class="page-panel-message" aria-live="polite" role="status"></p>
@@ -1581,8 +1581,19 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
       return {mime:'image/jpeg',base64:await jpegParaMenu(jpeg)};
     }finally{bitmap.close();}
   }
-  async function jpegParaMenu(file) {
-    if(file.size>2.8*1024*1024)throw new Error('Imagem de menu maior que 2,8 MB.');
+  async function uploadCarouselGif(id,file,status){
+    if(file.size>15*1024*1024)throw new Error('O GIF deve ter até 15 MB.');
+    const session=crypto.randomUUID(),step=3*1024*1024;
+    for(let offset=0,index=0;offset<file.size;offset+=step,index++){
+      notifyLocal(status,'Enviando GIF... '+(index+1)+'/'+Math.ceil(file.size/step));
+      const base64=await jpegParaMenu(file.slice(offset,offset+step),step);
+      const result=await api('POST',{action:'carouselGif',id,session,index,size:file.size,base64});
+      if(result.url)return result.url;
+    }
+    throw new Error('Falha ao concluir o envio do GIF.');
+  }
+  async function jpegParaMenu(file,limit=2.8*1024*1024) {
+    if(file.size>limit)throw new Error('Imagem de menu maior que 2,8 MB.');
     return new Promise((resolve,reject)=>{
       const reader=new FileReader();
       reader.onload=()=>resolve(String(reader.result).split(',')[1]);
@@ -1641,7 +1652,7 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
   function carouselData(m){
     let data={};try{data=JSON.parse(m.text||'{}')}catch{}
     return {
-      link:String(data.link||'#/recursos'),button:String(data.button||'Conheça como apoiar'),
+      gif:data.gif,link:String(data.link||'#/recursos'),button:String(data.button||'Conheça como apoiar'),
       layout:data.layout==='text'?'text':'full',
       background:/^#[\da-fA-F]{6}$/.test(data.background||'')?data.background:'#1b1c23',
       time:Math.max(3000,Math.min(20000,Number(data.time)||6500))
@@ -1689,7 +1700,7 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
       [['full','Imagem inteira'],['text','Texto + imagem lateral']].forEach(([value,label])=>{const opt=element('option','',label);opt.value=value;select.append(opt)});
       select.value=config.layout;layoutBox.append(layoutLabel,select);body.append(layoutBox);
       const colorBox=element('div'),colorLabel=element('label','','Fundo do modelo Texto'),color=element('input');color.type='color';color.value=config.background;color.dataset.carouselField='background';colorBox.append(colorLabel,color);body.append(colorBox);
-      const imgBox=element('div'),imgLabel=element('label','','Substituir imagem'),imgInput=element('input');imgInput.type='file';imgInput.accept='image/jpeg,image/png,image/webp';imgBox.append(imgLabel,imgInput);
+      const imgBox=element('div'),imgLabel=element('label','','Substituir imagem'),imgInput=element('input');imgInput.type='file';imgInput.accept='image/jpeg,image/png,image/webp,image/gif';imgBox.append(imgLabel,imgInput);
       if(m.image){const img=element('img');img.src=m.image;img.alt='Imagem do slide';img.loading='lazy';imgBox.append(img);}body.append(imgBox);
       const timingBox=element('div'),timingLabel=element('label','','Tempo deste slide');timingBox.append(timingLabel,createTimePicker(config.time));body.append(timingBox);
       const action=element('div','page-panel-actions'),save=element('button','page-save','Salvar slide'),remove=element('button','page-delete','Excluir slide');
@@ -1701,9 +1712,12 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
           const subtitle=body.querySelector('[data-carousel-field="subtitle"]').value.trim();
           if(!title)throw new Error('O título é obrigatório.');
           save.disabled=true;notifyLocal(status,'Salvando slide...');
+          const selected=imgInput.files[0];
+          if(selected?.type==='image/gif')data.gif=await uploadCarouselGif(m.id,selected,status);
+          else if(!selected&&config.gif)data.gif=config.gif;
           const next=menus.map(x=>x.id===m.id?{...x,title,subtitle,text:JSON.stringify(data)}:x);
           const response=await api('POST',{action:'saveMenus',menus:next});menus=response.menus;
-          if(imgInput.files[0]){notifyLocal(status,'Enviando nova imagem ao Drive...');await uploadMenuImage(m.id,imgInput.files[0]);await loadMenus();}
+          if(selected&&selected.type!=='image/gif'){notifyLocal(status,'Enviando nova imagem ao Drive...');await uploadMenuImage(m.id,imgInput.files[0]);await loadMenus();}
           else{renderCarousel();renderMenus();}
           notify('Slide salvo com sucesso.');
         }catch(err){notifyLocal(status,'Falha ao salvar slide: '+err.message,'error');}
@@ -1729,8 +1743,9 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
       const id=CAROUSEL_PREFIX+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,6);
       const title=$('carouselNewTitle').value.trim(),subtitle=$('carouselNewSubtitle').value.trim();
       button.disabled=true;notifyLocal($('carouselAddStatus'),'Criando slide...');
+      if(file.type==='image/gif')data.gif=await uploadCarouselGif(id,file,$('carouselAddStatus'));
       const result=await api('POST',{action:'saveMenus',menus:[...menus,{id,name:'Slide do carrossel',title,subtitle,text:JSON.stringify(data)}]});menus=result.menus;
-      notifyLocal($('carouselAddStatus'),'Enviando imagem ao Drive...');await uploadMenuImage(id,file);await loadMenus();
+      if(!data.gif){notifyLocal($('carouselAddStatus'),'Enviando imagem ao Drive...');await uploadMenuImage(id,file);}await loadMenus();
       $('addCarouselForm').reset();$('carouselNewTime').value='6500';$('addCarouselForm').querySelector('[data-carousel-time] output').textContent='6,5 s';
       notifyLocal($('carouselAddStatus'),'Slide incluído no carrossel.','success');notify('Novo slide criado.');
     }catch(error){notifyLocal($('carouselAddStatus'),'Erro ao adicionar slide: '+error.message,'error');}
