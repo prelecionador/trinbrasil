@@ -2005,7 +2005,6 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
 
     async function repetir(assunto, senha, sinal) {
       const aviso = estadoVazio.querySelector('p');
-      let intervalo = 10;
       for (let tentativa = 1; ; tentativa++) {
         sinal.throwIfAborted();
         aviso.textContent = 'Gerando conteúdo e matéria… Tentativa ' + tentativa + '.';
@@ -2026,12 +2025,20 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
           clearTimeout(prazo);
           sinal.removeEventListener('abort', parar);
         }
-        const segundos = Math.max(intervalo, falha.espera || 0);
         const motivo = falha.motivo || (falha instanceof TypeError || pedido.signal.aborted
           ? 'Falha de conexão ou tempo esgotado.' : 'Resposta incompleta.');
-        aviso.textContent = motivo + ' Nova tentativa automática em ' + segundos + ' s.';
-        await aguardar(segundos * 1000, sinal);
-        intervalo = Math.min(120, intervalo * 2);
+        const fim = Date.now() + 10000;
+        const atualizar = () => {
+          const restantes = Math.max(1, Math.ceil((fim - Date.now()) / 1000));
+          aviso.textContent = motivo + ' Nova tentativa automática em ' + restantes + ' s.';
+        };
+        atualizar();
+        const contador = setInterval(atualizar, 1000);
+        try {
+          await aguardar(10000, sinal);
+        } finally {
+          clearInterval(contador);
+        }
       }
     }
 
@@ -2055,9 +2062,6 @@ textarea,select{width:100%;color:#27313b;background:#fff;border:1px solid #e0e5e
         if (![408, 425, 429].includes(codigo) && codigo < 500) {
           falha.permanente = true;
         } else {
-          const valor = resposta.headers.get('Retry-After');
-          const espera = valor ? (/^\d+$/.test(valor) ? Number(valor) : (Date.parse(valor) - Date.now()) / 1000) : 0;
-          falha.espera = Math.ceil(espera > 0 ? espera : Number(msg?.match(/retry in ([\d.]+)s/i)?.[1]) || (codigo === 429 ? 60 : 0));
           falha.motivo = codigo === 429 ? 'Limite temporário da API (429).' : 'Serviço indisponível (' + codigo + ').';
         }
         throw falha;
